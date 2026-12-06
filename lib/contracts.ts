@@ -31,6 +31,7 @@ export const computationSchema = z.object({ operation: z.enum(["growth", "ratio"
 export const rawClaimSchema = z.object({
   claim: z.string(), verdict: verdictSchema, sourceIds: z.array(z.string()), excerpt: z.string().nullable(), explanation: z.string(),
   calculation: computationSchema.nullable(), correction: z.object({ original: z.string(), replacement: z.string() }).nullable(),
+  missingInput: z.string().nullable(),
 });
 export const rawEvaluationSchema = z.object({
   claims: z.array(rawClaimSchema), rubric: z.array(z.object({ criterion: z.string(), score: z.enum(["0", "1", "2"]), explanation: z.string() })), limitations: z.array(z.string()),
@@ -63,7 +64,8 @@ export type RawClaim = z.infer<typeof rawClaimSchema>;
 export type RawEvaluation = z.infer<typeof rawEvaluationSchema>;
 export type Verdict = z.infer<typeof verdictSchema>;
 export type Computation = z.infer<typeof computationSchema>;
-export type Calculation = { formula: string; result: string; matches: boolean; expected: number; claimed: number };
+export type Calculation = { operation: Computation["operation"]; formula: string; stated: string; result: string; matches: boolean; expected: number; claimed: number };
+export type AppliedCorrection = { checkId: string; label: string; original: string; replacement: string };
 export type Check = Omit<RawClaim, "calculation"> & { id: string; calculation: Calculation | null };
 export type Evaluation = {
   answerId: string; status: "complete" | "incomplete" | "preview"; checks: Check[];

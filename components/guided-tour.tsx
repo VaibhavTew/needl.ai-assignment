@@ -5,10 +5,10 @@ import { useEffect, useRef, useState } from "react";
 
 export const tourStorageKey = "expert-mode-tour-v2";
 
-const role = { target: "lens-picker", title: "Choose a role", detail: "Pick General Chat, Financial Analyst, or UX Designer. Select multiple lenses to compare answers to one question." };
-const source = { target: "attach-source", title: "Give the answer a source", detail: "Use + to add a PDF, paste notes, or attach a sample. Expert Mode can show which passages support an answer." };
-const example = { target: "starter-example", title: "Try it with a sample", detail: "Choose a task to load its question and source. The checkout example starts with General Chat and UX Designer selected." };
-const checks = { target: "answer-checks", title: "Inspect the answer", detail: "Open the review here to see the checks for this role, the cited passages, and any suggested corrections." };
+const role = { target: "lens-picker", title: "Choose a role", detail: "Pick General Chat, Financial Analyst, UI/UX Designer, or create your own persona. Select multiple lenses to compare answers to one question." };
+const source = { target: "attach-source", title: "Give the answer a source", detail: "Use + to add a PDF, paste notes, or attach a sample. Expert Mode matches each claim to a passage and recalculates figures." };
+const example = { target: "starter-example", title: "Try it with a sample", detail: "The business case shows a wrong growth figure caught and corrected. The checkout example compares General Chat, Financial Analyst and UI/UX Designer." };
+const checks = { target: "answer-checks", title: "Inspect the answer", detail: "Open the review to see what passed, what was corrected, what couldn’t be checked, and the role’s rubric." };
 
 type Position = { left: number; top: number; anchor?: { left: number; top: number; width: number; height: number } };
 

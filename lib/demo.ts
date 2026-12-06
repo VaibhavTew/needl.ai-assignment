@@ -123,7 +123,7 @@ export function demoEvaluation(answer: Answer, sources: Source[], mode: Expert):
   const pilot = sources.find(({ id, text }) => id === "northstar.4.1" && text.includes(pilotClaim));
   const add = (claim: string, verdict: RawClaim["verdict"], source: Source | undefined, excerpt: string, explanation: string, rest: Partial<RawClaim> = {}) => {
     if (!answer.markdown.includes(claim) || (source && !source.text.includes(excerpt))) return;
-    claims.push({ claim, verdict, sourceIds: source ? [source.id] : [], excerpt: source ? excerpt : null, explanation, calculation: null, correction: null, ...rest });
+    claims.push({ claim, verdict, sourceIds: source ? [source.id] : [], excerpt: source ? excerpt : null, explanation, calculation: null, correction: null, missingInput: null, ...rest });
   };
   const scenario = scenarios.find(({ document }) => sources.some(({ docId }) => docId === document.id));
   if (scenario) {
@@ -153,7 +153,7 @@ export function demoEvaluation(answer: Answer, sources: Source[], mode: Expert):
       });
     }
   }
-  add(expansionClaim, "insufficient_evidence", operations, "The briefing does not report an international expansion plan, a launch date, or overseas operating results.", "The expansion statement appears in the draft. The operating update supplies no approved plan or results.", { correction: { original: expansionClaim, replacement: "The supplied material does not establish this claim." } });
+  add(expansionClaim, "insufficient_evidence", operations, "The briefing does not report an international expansion plan, a launch date, or overseas operating results.", "The expansion statement appears in the draft. The operating update supplies no approved plan or results.", { correction: { original: expansionClaim, replacement: "The supplied material does not establish this claim." }, missingInput: "an approved expansion plan or overseas operating results" });
   if (operations) add("The briefing identifies account setup as the biggest reported friction for small business customers.", "supported", operations, "The biggest reported friction is account setup for small business customers.", "The operating update identifies account setup as the biggest reported friction for this segment.");
   if (pilot) {
     add(pilotClaim, "supported", pilot, pilotClaim, "The pilot reports setup completion for both groups.");

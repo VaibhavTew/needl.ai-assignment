@@ -1,15 +1,16 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { ArrowRight, BadgeCheck, BookOpen, ChevronDown, CircleHelp, FileText, Layers3, LoaderCircle, PanelRightClose, RotateCcw, ShieldCheck, TriangleAlert, X } from "lucide-react";
+import { ArrowRight, BadgeCheck, BookOpen, ChevronDown, CircleHelp, FileText, Layers3, LoaderCircle, PanelRightClose, PenLine, RotateCcw, ShieldCheck, TriangleAlert, X } from "lucide-react";
 import { claimText } from "@/lib/checks";
-import type { Check, Document, Evaluation, Source } from "@/lib/contracts";
+import type { AppliedCorrection, Check, Document, Evaluation, Source } from "@/lib/contracts";
 import type { AnswerMode } from "@/lib/personas";
+import { ReviewSummary } from "./review-summary";
 
 export const verdicts = {
-  supported: { label: "Supported", icon: BadgeCheck, color: "green" },
-  contradicted: { label: "Contradicted", icon: TriangleAlert, color: "rose" },
-  insufficient_evidence: { label: "Insufficient evidence", icon: CircleHelp, color: "amber" },
+  supported: { label: "Passed", icon: BadgeCheck, color: "green" },
+  contradicted: { label: "Failed", icon: TriangleAlert, color: "rose" },
+  insufficient_evidence: { label: "Couldn’t check", icon: CircleHelp, color: "amber" },
   not_applicable: { label: "Recommendation", icon: Layers3, color: "muted" },
 };
 
@@ -22,7 +23,7 @@ type Props = {
   tab: "evidence" | "quality"; onTab: (tab: "evidence" | "quality") => void; close: () => void;
   document: Document | null; sources: Source[]; activeSource: string | null; openSource: (id: string | null) => void;
   loadSample: () => void; sampleName: string; remove: () => void; live: boolean; lens?: AnswerMode; lensLabel?: string; answerId?: string; pendingAnswer?: boolean;
-  state?: Evaluation["status"] | "checking" | "stale"; evaluation?: Evaluation;
+  state?: Evaluation["status"] | "checking" | "stale"; evaluation?: Evaluation; corrections?: AppliedCorrection[];
   decisions?: Record<string, "accepted" | "retained">; decide: (check: Check, action: "accepted" | "retained") => void; recheck: () => void;
 };
 
@@ -59,13 +60,19 @@ export function Review(props: Props) {
         {props.state === "preview" && <div className="review-empty"><div className="empty-icon"><ShieldCheck size={22} /></div><h2>Checklist preview</h2><p>Live analysis scores your custom criteria and checks the answer against its sources.</p></div>}
         {(props.state === "incomplete" || props.state === "stale") && <div className="review-status" role="status"><TriangleAlert size={17} /><div><strong>{props.state === "stale" ? "Revision needs recheck" : "Check incomplete"}</strong><p>{props.state === "stale" ? "Findings below refer to the earlier answer." : props.evaluation?.limitations[0] || "The answer is available. Try the checks again."}</p><button className="text-button" onClick={props.recheck}><RotateCcw size={13} />{props.state === "stale" ? "Recheck answer" : "Retry checks"}</button></div></div>}
         {props.evaluation && <>
-          {rubric.length > 0 && <div className="rubric"><h2 className="review-kicker">ROLE RUBRIC {rubricScore && <span>{rubricScore} total</span>}</h2>{rubric.map((item, index) => <details key={item.criterion} open={index < 2 || undefined}><summary><span>{item.criterion}</span><code>{item.score === null ? "Unscored" : `${item.score}/2`}</code></summary><p>{item.explanation}</p></details>)}</div>}
-          {findings.length ? <div className="claim-list"><h2 className="review-kicker">CLAIM FINDINGS <span>{findings.length}</span></h2>{findings.map((check) => <details key={check.id} className="claim" open={check.verdict === "contradicted" || undefined}>
+          {props.state === "complete" && <ReviewSummary response={{ state: props.state, evaluation: props.evaluation, corrections: props.corrections, sources: props.sources }} />}
+          {props.corrections && props.corrections.length > 0 && <div className="corrections-made"><h2 className="review-kicker">CORRECTED BEFORE DELIVERY <span>{props.corrections.length}</span></h2>{props.corrections.map((item) => <div key={item.checkId} className="correction-made">
+            <strong><PenLine size={13} />{item.label}</strong>
+            <p><span className="sr-only">Draft: </span><del>{item.original}</del></p>
+            <p><span className="sr-only">Corrected: </span>{item.replacement}</p>
+          </div>)}</div>}
+          {findings.length ? <div className="claim-list"><h2 className="review-kicker">UNIVERSAL CHECKS · CLAIMS VS SOURCES <span>{findings.length}</span></h2>{findings.map((check) => <details key={check.id} className="claim" open={check.verdict !== "supported" && check.verdict !== "not_applicable" || undefined}>
             <summary><div><Verdict check={check} /><strong>{claimText(check.claim)}</strong></div><ChevronDown size={14} /></summary>
-            <div className="claim-detail"><p>{check.explanation}</p>{check.excerpt && <blockquote>{check.excerpt}</blockquote>}{check.sourceIds.map((id) => { const source = props.sources.find((item) => item.id === id); return source ? <button key={id} className="text-button" onClick={() => props.openSource(id)}><BookOpen size={13} />{sourceLabel(source)}</button> : null; })}
+            <div className="claim-detail"><p>{check.explanation}</p>{check.missingInput && <p className="missing-input"><CircleHelp size={13} />To check this, add {check.missingInput}.</p>}{check.excerpt && <blockquote>{check.excerpt}</blockquote>}{check.sourceIds.map((id) => { const source = props.sources.find((item) => item.id === id); return source ? <button key={id} className="text-button" onClick={() => props.openSource(id)}><BookOpen size={13} />{sourceLabel(source)}</button> : null; })}
               {check.calculation && <div className="formula"><span>{check.calculation.formula}</span><strong>= {check.calculation.result}</strong></div>}
               {check.correction && <div className="correction"><span>PROPOSED CORRECTION</span><p>{claimText(check.correction.replacement)}</p>{props.decisions?.[check.id] ? <small role="status">{props.decisions[check.id] === "accepted" ? "Correction applied" : "Original retained"}</small> : <div><button className="primary-button compact" disabled={props.state === "checking"} onClick={() => props.decide(check, "accepted")}>Apply</button><button className="secondary-button compact" disabled={props.state === "checking"} onClick={() => props.decide(check, "retained")}>Keep original</button></div>}</div>}
             </div></details>)}</div> : props.state === "complete" && <p className="review-note">No factual findings were returned for this answer.</p>}
+          {rubric.length > 0 && <div className="rubric"><h2 className="review-kicker">ROLE RUBRIC{props.lensLabel ? ` · ${props.lensLabel.toUpperCase()}` : ""} {rubricScore && <span>{rubricScore} total</span>}</h2>{rubric.map((item, index) => <details key={item.criterion} open={index < 2 || undefined}><summary><span>{item.criterion}</span><code>{item.score === null ? "Unscored" : `${item.score}/2`}</code></summary><p>{item.explanation}</p></details>)}</div>}
           {props.evaluation.limitations.map((limit, index) => <p className="review-note" key={index}>{limit}</p>)}
         </>}
       </>}

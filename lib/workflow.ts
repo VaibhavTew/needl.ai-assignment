@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { answerSchema, generatedSchema, rawEvaluationSchema, type Answer, type Comparison, type Evaluation, type Source, type Task, type Variant } from "./contracts";
-import { normalizeEvaluation, revise } from "./checks";
+import { autoCorrect, normalizeEvaluation } from "./checks";
 import { demoAnswer, demoEvaluation } from "./demo";
 import { personas, type Expert } from "./personas";
 import { liveEnabled, structured, WorkflowError } from "./provider";
@@ -63,7 +63,8 @@ export async function compare(task: Task & { mode: Expert }, variant: Variant, o
   const initial = original ?? (await generate(task, sources, variant === "D" ? "C" : variant)).answer;
   const evaluation = await evaluate(task, initial, sources, task.mode);
   const stage = [{ model: initial.model, usage: initial.usage, latencyMs: initial.latencyMs }, { model: evaluation.model, usage: evaluation.usage, latencyMs: evaluation.latencyMs }];
-  const revised = variant === "D" ? revise(initial, evaluation.checks) : { answer: initial, changedClaims: [] };
+  // D is Expert Mode as shipped in the chat: the same single targeted revision pass, then one recheck.
+  const revised = variant === "D" ? autoCorrect(initial, evaluation.checks) : { answer: initial, changedClaims: [] };
   const final = revised.changedClaims.length ? await evaluate(task, revised.answer, sources, task.mode) : evaluation;
   if (final !== evaluation) stage.push({ model: final.model, usage: final.usage, latencyMs: final.latencyMs });
   return { ...revised, variant, sources, evaluation: final, stage, elapsedMs: Math.round(performance.now() - start + (original ? original.latencyMs : 0)) };

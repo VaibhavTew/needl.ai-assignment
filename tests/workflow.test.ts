@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { POST } from "../app/api/workflow/route";
-import { calculate, normalizeEvaluation, revise, validateClaim } from "../lib/checks";
+import { autoCorrect, calculate, normalizeEvaluation, revise, summarizeReview, validateClaim } from "../lib/checks";
+import { walkthroughs } from "../lib/walkthroughs";
 import { workflowSchema, type Computation, type CustomPersona, type RawClaim, type Task } from "../lib/contracts";
 import { growthClaim } from "../lib/demo";
 import { featuredExamples, scenarios } from "../lib/examples";
@@ -37,7 +38,7 @@ test("Azure resource settings select the v1 deployment without falling back to p
 test("review matches Markdown claims and excludes unsupported extractions without hiding valid findings", async () => {
   const { answer } = await generate(task);
   const excerpt = "FY2023 revenue was $100M.";
-  const grounded: RawClaim = { claim: excerpt, verdict: "supported", sourceIds: [sources[0].id], excerpt, explanation: "Reported revenue.", calculation: null, correction: null };
+  const grounded: RawClaim = { claim: excerpt, verdict: "supported", sourceIds: [sources[0].id], excerpt, explanation: "Reported revenue.", calculation: null, correction: null, missingInput: null };
   const unrelated = { ...grounded, claim: "FY2023 revenue was $200M." };
   const formatted = { ...answer, markdown: `FY2023 revenue was **$100M** [source:${sources[0].id}].` };
   const meta = { latencyMs: 0, model: null, usage: null };
@@ -169,7 +170,7 @@ test("unknown citations are removed and bogus quotations cannot support a claim"
   assert.ok(!validated.markdown.includes("invented"));
   assert.equal(validated.notices.length, 1);
   const { answer } = await generate(task);
-  const raw: RawClaim = { claim: growthClaim, verdict: "supported", sourceIds: [sources[0].id], excerpt: "Fictional quote", correction: null, explanation: "", calculation: null };
+  const raw: RawClaim = { claim: growthClaim, verdict: "supported", sourceIds: [sources[0].id], excerpt: "Fictional quote", correction: null, explanation: "", calculation: null, missingInput: null };
   assert.equal(validateClaim(raw, answer, sources, 0).verdict, "insufficient_evidence");
   assert.equal(validateClaim(raw, answer, [], 0).verdict, "insufficient_evidence");
 });
@@ -189,12 +190,47 @@ test("sample workflow detects draft issues, revises individually and rechecks", 
   assert.equal((await evaluate(task, revised.answer, sources, "finance")).checks.find((check) => check.claim.includes("20%"))?.verdict, "supported");
 });
 
+test("the business case walkthrough corrects 25% growth to 20%, rechecks, and stays unverified while payback can't be checked", async () => {
+  const example = walkthroughs.find(({ id }) => id === "business-case")!;
+  const caseTask = { prompt: example.prompt, mode: "finance", history: [], document: example.document } as const satisfies Task;
+  const { answer, sources } = await generate(caseTask);
+  const first = await evaluate(caseTask, answer, sources, "finance");
+  const growthCheck = first.checks.find(({ calculation }) => calculation?.operation === "growth")!;
+  assert.equal(growthCheck.verdict, "contradicted");
+  assert.equal(growthCheck.calculation?.result, "20%");
+  const { answer: corrected, corrections } = autoCorrect(answer, first.checks);
+  assert.deepEqual(corrections.map(({ label }) => label), ["Growth corrected from 25% to 20%"]);
+  assert.match(corrected.markdown, /Revenue grew 20% from ₹100 lakh/);
+  const recheck = await evaluate(caseTask, corrected, sources, "finance");
+  assert.equal(recheck.status, "complete");
+  assert.ok(recheck.checks.filter(({ calculation }) => calculation).every(({ verdict }) => verdict === "supported"));
+  const payback = recheck.checks.find(({ claim }) => claim.includes("pays back"))!;
+  assert.equal(payback.verdict, "insufficient_evidence");
+  assert.match(payback.missingInput ?? "", /store-level cost plan/);
+  const summary = summarizeReview(recheck, corrections);
+  assert.equal(summary.verified, false);
+  assert.equal(summary.corrected, 1);
+  assert.equal(summary.unchecked, 1);
+});
+
+test("the checkout finance lens recalculates its figures and is verified", async () => {
+  const example = walkthroughs.find(({ id }) => id === "checkout-redesign")!;
+  assert.deepEqual(example.lenses, ["general", "finance", "design"]);
+  const checkoutTask = { prompt: example.prompt, mode: "finance", history: [], document: example.document } as const satisfies Task;
+  const { answer, sources } = await generate(checkoutTask);
+  const evaluation = await evaluate(checkoutTask, answer, sources, "finance");
+  assert.deepEqual(evaluation.checks.flatMap(({ calculation }) => calculation ? [calculation.result] : []), ["3%", "₹16"]);
+  assert.equal(summarizeReview(evaluation).verified, true);
+});
+
 test("persona comparison shares retrieval, source scope and rubric", async () => {
   const results = await Promise.all([compare(task, "A"), compare(task, "B"), compare(task, "C")]);
   const revised = await compare(task, "D", results[2].answer, results[2].sources);
   assert.equal(results[0].answer.mode, "general");
   assert.ok(results[1].answer.markdown !== results[2].answer.markdown);
-  assert.equal(revised.changedClaims.length, 2);
+  // D applies only evidence-backed corrections; the unsupported expansion claim stays visible as unresolved.
+  assert.equal(revised.changedClaims.length, 1);
+  assert.equal(revised.evaluation.checks.find((check) => check.claim.includes("expanding"))?.verdict, "insufficient_evidence");
   for (const result of [...results, revised]) {
     assert.deepEqual(result.sources, retrieve(task));
     assert.deepEqual(result.evaluation.rubric.map(({ criterion }) => criterion), revised.evaluation.rubric.map(({ criterion }) => criterion));

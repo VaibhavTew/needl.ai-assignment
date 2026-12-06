@@ -1,6 +1,6 @@
-import type { Answer, Calculation, Check, Computation, Evaluation, RawClaim, RawEvaluation, Source } from "./contracts";
+import type { Answer, AppliedCorrection, Calculation, Check, Computation, Evaluation, RawClaim, RawEvaluation, Source } from "./contracts";
 
-const amountPattern = /^(\$|€|£)?(-?\d+(?:,\d{3})*(?:\.\d+)?)(%|[KMB])?$/i;
+const amountPattern = /^(\$|€|£|₹)?(-?\d+(?:,\d{3})*(?:\.\d+)?)(%|[KMB])?$/i;
 
 export function claimText(markdown: string) {
   return markdown
@@ -18,7 +18,7 @@ function operand(value: Computation["left"], sources: Source[]) {
   if (!match || !value.quote || !source?.text.includes(value.quote) || !value.unit.trim() || !value.period.trim()) return null;
   // Keep the period and numeric token in the same evidence sentence when present.
   const escaped = value.token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const boundary = new RegExp(`(?:^|[^\\p{L}\\p{N}.,$€£%-])${escaped}(?![\\p{L}\\p{N}%]|[.,]\\d)`, "u");
+  const boundary = new RegExp(`(?:^|[^\\p{L}\\p{N}.,$€£₹%-])${escaped}(?![\\p{L}\\p{N}%]|[.,]\\d)`, "u");
   const sentences = value.quote.split(/(?<=[.!?])\s+|\n/);
   if (!sentences.some((sentence) => sentence.toLowerCase().includes(value.period.toLowerCase()) && boundary.test(sentence))) return null;
   const quantity = Number(match[2].replaceAll(",", ""));
@@ -30,7 +30,7 @@ export function calculate(input: Computation, sources: Source[], claim: string):
   const right = operand(input.right, sources);
   const resultMatch = amountPattern.exec(input.claimed);
   const escapedClaimed = input.claimed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const claimedInText = new RegExp(`(?:^|[^\\p{L}\\p{N}.,$€£%-])${escapedClaimed}(?![\\p{L}\\p{N}%]|[.,]\\d)`, "u");
+  const claimedInText = new RegExp(`(?:^|[^\\p{L}\\p{N}.,$€£₹%-])${escapedClaimed}(?![\\p{L}\\p{N}%]|[.,]\\d)`, "u");
   if (!left || !right || left.unit !== right.unit || !resultMatch || !claimedInText.test(claim)) return null;
   const percent = resultMatch[3] === "%";
   let expected: number;
@@ -62,10 +62,17 @@ export function calculate(input: Computation, sources: Source[], claim: string):
   const decimalPlaces = resultMatch[2].split(".")[1]?.length ?? 0;
   const tolerance = 0.5 * 10 ** -decimalPlaces;
   const result = `${resultMatch[1] ?? ""}${Number(expected.toFixed(8))}${resultMatch[3] ?? ""}`;
-  return { formula, result, expected, claimed, matches: Math.abs(expected - claimed) < tolerance };
+  return { operation: input.operation, formula, stated: input.claimed, result, expected, claimed, matches: Math.abs(expected - claimed) < tolerance };
 }
 
 export function validateClaim(raw: RawClaim, answer: Answer, sources: Source[], index: number): Check {
+  const check = checkClaim(raw, answer, sources, index);
+  // Only a claim that could not be checked asks the user for more input.
+  const missingInput = check.verdict === "insufficient_evidence" ? raw.missingInput?.trim() || null : null;
+  return { ...check, missingInput };
+}
+
+function checkClaim(raw: RawClaim, answer: Answer, sources: Source[], index: number): Check {
   const check = { ...raw, id: `claim-${index + 1}`, calculation: null as Calculation | null };
   const known = raw.sourceIds.every((id) => sources.some((source) => source.id === id));
   const excerptMatches = Boolean(raw.excerpt && sources.some((source) => raw.sourceIds.includes(source.id) && source.text.includes(raw.excerpt!)));
@@ -133,4 +140,34 @@ export function revise(answer: Answer, checks: Check[]) {
   }
   const sourceIds = changedClaims.length ? [...new Set([...markdown.matchAll(/\[source:([\w.-]+)\]/g)].map((match) => match[1]))] : answer.sourceIds;
   return { answer: { ...answer, markdown, sourceIds, revised: answer.revised || changedClaims.length > 0 }, changedClaims };
+}
+
+const operationLabels: Record<Calculation["operation"], string> = { growth: "Growth", ratio: "Ratio", sum: "Total", difference: "Difference" };
+
+export function correctionLabel(check: Check) {
+  return check.calculation ? `${operationLabels[check.calculation.operation]} corrected from ${check.calculation.stated} to ${check.calculation.result}` : "Corrected to match the cited source";
+}
+
+/**
+ * The single targeted revision pass: applies only corrections for claims that failed against the evidence
+ * (a recalculated figure or a verbatim source quote). Claims that could not be checked stay unresolved and visible.
+ */
+export function autoCorrect(answer: Answer, checks: Check[]) {
+  const failed = checks.filter((check) => check.verdict === "contradicted" && check.correction);
+  const { answer: revised, changedClaims } = revise(answer, failed);
+  const corrections: AppliedCorrection[] = failed.filter(({ id }) => changedClaims.includes(id)).map((check) => ({
+    checkId: check.id, label: correctionLabel(check), original: claimText(check.correction!.original), replacement: claimText(check.correction!.replacement),
+  }));
+  return { answer: revised, changedClaims, corrections };
+}
+
+export type ReviewSummary = { passed: number; failed: number; unchecked: number; corrected: number; verified: boolean; weakCriteria: number };
+
+/** An answer is labelled verified only when every material check passed after correction. */
+export function summarizeReview(evaluation: Evaluation, corrections: AppliedCorrection[] = []): ReviewSummary {
+  const factual = evaluation.checks.filter(({ verdict }) => verdict !== "not_applicable");
+  const count = (verdict: Check["verdict"]) => factual.filter((check) => check.verdict === verdict).length;
+  const weakCriteria = evaluation.rubric.filter(({ score }) => score === 0).length;
+  const summary = { passed: count("supported"), failed: count("contradicted"), unchecked: count("insufficient_evidence"), corrected: corrections.length, weakCriteria };
+  return { ...summary, verified: evaluation.status === "complete" && factual.length > 0 && !summary.failed && !summary.unchecked && !weakCriteria };
 }

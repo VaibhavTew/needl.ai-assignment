@@ -5,7 +5,7 @@ import { tourStorageKey } from "../components/guided-tour";
 import { storageKey } from "../components/chat-session";
 import type { Task } from "../lib/contracts";
 
-const stock = "Should I invest in this stock?";
+const businessCase = "Is our second-store business case ready for the board?";
 const website = "Can you review a website?";
 const checkout = "Should we redesign our checkout experience?";
 
@@ -107,11 +107,11 @@ test("loading an example from the library preserves an existing draft", async ({
   await expect(page.locator(".composer-source")).toHaveCount(0);
 });
 
-test("one checkout message generates both answers in parallel with shared context", async ({ page }) => {
+test("one checkout message generates three lens answers in parallel with shared context", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openWorkspace(page);
   await chooseExample(page, checkout);
-  await expect(page.getByRole("button", { name: "Expert Mode lens: 2 lenses" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Expert Mode lens: 3 lenses" })).toBeVisible();
   await expect(page.locator(".composer-source")).toContainText("Checkout usability brief");
   const requests: Task[] = [];
   let releaseDesign!: () => void;
@@ -126,12 +126,15 @@ test("one checkout message generates both answers in parallel with shared contex
   });
   await page.getByRole("button", { name: "Send message" }).click();
   const general = page.getByRole("article", { name: "General Chat" });
-  const design = page.getByRole("article", { name: "UX Designer" });
+  const finance = page.getByRole("article", { name: "Financial Analyst" });
+  const design = page.getByRole("article", { name: "UI/UX Designer" });
   await expect(page.locator(".user-message")).toHaveCount(1);
   await expect(page.locator(".user-message")).toContainText(checkout);
   await expect(general.getByText(/test smaller changes/)).toBeVisible();
+  await expect(finance.getByRole("heading", { name: "Checkout redesign: the economics" })).toBeVisible();
+  await expect(finance.getByText(/^Verified · all 5 material checks passed/)).toBeVisible();
   await expect(design.getByText("Preparing an answer…")).toBeVisible();
-  await expect.poll(() => requests.length).toBe(2);
+  await expect.poll(() => requests.length).toBe(3);
   const [baseline, expert] = [requests.find(({ mode }) => mode === "general")!, requests.find(({ mode }) => mode === "design")!];
   expect(baseline).toEqual({ ...expert, mode: "general" });
   releaseDesign();
@@ -150,19 +153,19 @@ test("one checkout message generates both answers in parallel with shared contex
   await expect(design.getByRole("button", { name: /^View checks/ })).toBeVisible();
   await page.reload();
   await expect(page.locator(".composer-source")).toContainText("Checkout usability brief");
-  await expect(page.getByRole("button", { name: "Expert Mode lens: 2 lenses" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Expert Mode lens: 3 lenses" })).toBeVisible();
   await expect(general.getByText(/test smaller changes/)).toBeVisible();
   await expect(general.getByRole("button", { name: /^View checks/ })).toHaveCount(0);
   await design.getByRole("button", { name: /^View checks/ }).click();
   const review = page.getByRole("dialog", { name: "Answer review" });
   await expect(review.getByText("UX relevance", { exact: true })).toBeVisible();
-  await expect(review.getByText("Supported", { exact: true })).toHaveCount(2);
+  await expect(review.getByText("Passed", { exact: true })).toHaveCount(2);
 
   await review.getByRole("button", { name: "Hide review panel" }).click();
   await page.getByRole("textbox", { name: "Message" }).fill("What would you measure next?");
   await page.getByRole("button", { name: "Send message" }).click();
-  await expect.poll(() => requests.length).toBe(4);
-  const [firstFollowUp, secondFollowUp] = requests.slice(2);
+  await expect.poll(() => requests.length).toBe(6);
+  const [firstFollowUp, secondFollowUp] = requests.slice(3);
   expect(firstFollowUp.history).toEqual(secondFollowUp.history);
   expect(firstFollowUp.history).toHaveLength(2);
   expect(firstFollowUp.history[0]).toEqual({ role: "user", content: checkout });
@@ -208,51 +211,58 @@ test("a saved single-lens chat still opens after the comparison update", async (
     ] }],
   })), storageKey);
   await openWorkspace(page);
-  await expect(page.getByRole("button", { name: "Expert Mode lens: UX Designer" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Expert Mode lens: UI/UX Designer" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue("Saved draft");
   await expect(page.locator(".user-message")).toContainText("Review the original flow");
   await expect(page.getByRole("article", { name: "UX Designer" }).getByRole("alert")).toContainText("Retry the saved response.");
 });
 
-test("the stock walkthrough shows its workflow, evidence and investment rubric on desktop", async ({ page }) => {
+test("the business case walkthrough corrects the growth figure and flags what it couldn't check", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openWorkspace(page);
   await expect(page.getByRole("region", { name: "Try an example" }).getByRole("button")).toHaveCount(3);
   await page.screenshot({ path: "test-results/desktop.png", caret: "initial" });
-  await chooseExample(page, stock);
+  await chooseExample(page, businessCase);
   await expect(page.getByRole("heading", { name: "Example ready to send" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Send message" })).toBeFocused();
   await page.getByRole("button", { name: "Send message" }).click();
-  await expect(page.getByRole("heading", { name: "Investment view" })).toBeVisible();
-  await expect(page.getByText("Weigh growth, valuation and downside")).toBeVisible();
+  const answer = page.getByRole("article", { name: "Financial Analyst" });
+  await expect(answer.getByRole("heading", { name: "Second-store business case" })).toBeVisible();
+  await expect(answer.getByText("How this answer was checked")).toBeVisible();
+  await expect(answer.getByText(/Revenue grew 20% from ₹100 lakh/)).toBeVisible();
+  await expect(answer.getByText("Corrected", { exact: true })).toBeVisible();
+  const summary = answer.getByLabel("Review summary");
+  await expect(summary.getByText(/^Not verified · 1 couldn’t be checked/)).toBeVisible();
+  await expect(summary.getByText("Growth corrected from 25% to 20%")).toBeVisible();
+  await expect(summary.getByText(/Add the store-level cost plan/)).toBeVisible();
   const review = page.getByRole("complementary", { name: "Answer review" });
+  await expect(review.getByRole("heading", { name: /CORRECTED BEFORE DELIVERY/ })).toBeVisible();
+  await expect(review.getByRole("heading", { name: /UNIVERSAL CHECKS/ })).toBeVisible();
   await expect(review.getByRole("heading", { name: /ROLE RUBRIC/ })).toBeVisible();
-  await expect(review.getByText("Evidence grounding", { exact: true })).toBeVisible();
-  await expect(review.getByText("Investment relevance", { exact: true })).toBeVisible();
-  await expect(review.getByText(/Watchlist stance ties the illustrative valuation to cash generation/)).toBeVisible();
-  await expect(review.getByText("Supported", { exact: true })).toHaveCount(4);
-  await review.locator(".claim summary").filter({ hasText: "operating cash flow less capex" }).click();
-  await expect(review.getByText("= $28M", { exact: true })).toBeVisible();
-  await page.screenshot({ path: "test-results/stock-review.png", caret: "initial" });
+  await expect(review.getByText("Figures and arithmetic", { exact: true })).toBeVisible();
+  await expect(review.getByText("Couldn’t check", { exact: true })).toHaveCount(1);
+  await review.locator(".claim summary").filter({ hasText: "operating margin" }).click();
+  await expect(review.getByText("= 15%", { exact: true })).toBeVisible();
+  await page.screenshot({ path: "test-results/business-case-review.png", caret: "initial" });
   await review.getByRole("button", { name: /Evidence/ }).click();
-  await review.getByText("Page 3", { exact: true }).click();
-  await expect(review.getByText(/largest customers accounted for 38%/)).toBeVisible();
+  await review.getByText("Page 2", { exact: true }).click();
+  await expect(review.getByText(/No store-level cost plan is attached/)).toBeVisible();
   await page.getByRole("button", { name: "Hide review panel" }).click();
   await expect(page.getByRole("complementary", { name: "Answer review" })).toHaveCount(0);
   await page.getByRole("button", { name: /^View checks/ }).click();
-  await expect(review.getByText("Investment relevance", { exact: true })).toBeVisible();
+  await expect(review.getByText("Figures and arithmetic", { exact: true })).toBeVisible();
 });
 
 test("the website walkthrough makes its UX evidence and rubric available on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openWorkspace(page);
-  await expect(page.getByRole("button").filter({ hasText: stock })).toBeInViewport();
+  await expect(page.getByRole("button").filter({ hasText: businessCase })).toBeInViewport();
   await expect(page.getByRole("button").filter({ hasText: website })).toBeInViewport();
   await chooseExample(page, website);
-  await expect(page.getByRole("button", { name: "Expert Mode lens: UX Designer" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Expert Mode lens: UI/UX Designer" })).toBeVisible();
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByRole("heading", { name: "Website review" })).toBeVisible();
-  await expect(page.getByText("Prioritize friction in the main user journey")).toBeVisible();
+  await expect(page.getByText(/^Verified · all 3 material checks passed/)).toBeVisible();
   await page.getByRole("button", { name: /^View checks/ }).click();
   const review = page.getByRole("dialog", { name: "Answer review" });
   await expect(review.getByText("UX relevance", { exact: true })).toBeVisible();
@@ -265,9 +275,9 @@ test("the website walkthrough makes its UX evidence and rubric available on mobi
 
 test("switching roles keeps the chat history and review tied to its original turn", async ({ page }) => {
   await openWorkspace(page);
-  await chooseExample(page, stock);
+  await chooseExample(page, businessCase);
   await page.getByRole("button", { name: "Send message" }).click();
-  await expect(page.getByRole("heading", { name: "Investment view" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Second-store business case" })).toBeVisible();
   await page.getByRole("button", { name: "Hide review panel" }).click();
   await page.getByRole("button", { name: "Expert Mode lens: Financial Analyst" }).click();
   await page.locator("#lens-menu").getByRole("button", { name: /UX Designer/ }).click();
@@ -280,14 +290,14 @@ test("switching roles keeps the chat history and review tied to its original tur
   await page.getByRole("textbox", { name: "Message" }).press("Enter");
   const { task } = (await submission).postDataJSON();
   expect(task.mode).toBe("design");
-  expect(task.history[0]).toEqual({ role: "user", content: stock });
-  expect(task.document.id).toBe("stock-investment");
+  expect(task.history[0]).toEqual({ role: "user", content: businessCase });
+  expect(task.document.id).toBe("business-case");
   await expect(page.getByRole("heading", { name: "Source preview" })).toBeVisible();
   await page.reload();
-  await expect(page.getByRole("heading", { name: "Investment view" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Expert Mode lens: UX Designer" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Second-store business case" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Expert Mode lens: UI/UX Designer" })).toBeVisible();
   await page.getByRole("button", { name: /^View checks/ }).first().click();
-  await expect(page.getByText("Investment relevance", { exact: true })).toBeVisible();
+  await expect(page.getByText("Figures and arithmetic", { exact: true })).toBeVisible();
 });
 
 test("a pending answer and its source stay scoped to the originating chat", async ({ page }) => {
@@ -296,14 +306,14 @@ test("a pending answer and its source stay scoped to the originating chat", asyn
   const hold = new Promise<void>((resolve) => { release = resolve; });
   await page.route("**/api/workflow", async (route) => {
     const { action, task } = route.request().postDataJSON();
-    if (action === "answer" && task.prompt === stock) await hold;
+    if (action === "answer" && task.prompt === businessCase) await hold;
     if (action === "answer" && task.prompt === "Independent follow-up") {
       expect(task.history).toEqual([]);
       expect(task.document).toBeNull();
     }
     await route.continue();
   });
-  await chooseExample(page, stock);
+  await chooseExample(page, businessCase);
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByRole("button", { name: "Stop response" })).toBeVisible();
   await page.getByRole("button", { name: "New chat", exact: true }).click();
@@ -311,9 +321,9 @@ test("a pending answer and its source stay scoped to the originating chat", asyn
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByRole("heading", { name: "Financial Analyst" })).toBeVisible();
   release();
-  await page.getByRole("button", { name: stock, exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Investment view" })).toBeVisible();
-  await expect(page.locator(".composer-source")).toContainText("HarborGrid stock briefing");
+  await page.getByRole("button", { name: businessCase, exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Second-store business case" })).toBeVisible();
+  await expect(page.locator(".composer-source")).toContainText("Kestrel second-store board memo");
   await expect(page.locator(".conversation").getByText("Independent follow-up", { exact: true })).toHaveCount(0);
 });
 

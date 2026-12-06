@@ -1,4 +1,4 @@
-import type { Answer, Check, Document, Evaluation, Source, Task } from "@/lib/contracts";
+import type { Answer, AppliedCorrection, Check, Document, Evaluation, Source, Task } from "@/lib/contracts";
 import { composerModes, modes, personas, type AnswerMode, type Mode } from "@/lib/personas";
 import { sampleDocument } from "@/lib/examples";
 
@@ -6,6 +6,8 @@ export type TurnResponse = {
   id: string; task: Task; answer?: Answer; original?: Answer; sources: Source[]; error?: string;
   state?: Evaluation["status"] | "checking" | "stale";
   evaluation?: Evaluation; decisions?: Record<Check["id"], "accepted" | "retained">;
+  /** Corrections made by the automatic revision pass before the answer was rechecked. */
+  corrections?: AppliedCorrection[];
 };
 export type Turn = { id: string; prompt: string; responses: TurnResponse[] };
 export type LensSelection = { mode: typeof composerModes[number] } | { mode: "custom"; personaId: string };

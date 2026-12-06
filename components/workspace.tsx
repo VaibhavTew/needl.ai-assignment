@@ -7,7 +7,7 @@ import type { Answer, Check, CustomPersona, Document, Evaluation, Source, Task }
 import { composerModes, personas } from "@/lib/personas";
 import { walkthroughs, type Walkthrough } from "@/lib/walkthroughs";
 import { chunkDocument } from "@/lib/sources";
-import { revise } from "@/lib/checks";
+import { autoCorrect, revise } from "@/lib/checks";
 import { Attachment } from "./attachment";
 import { ExamplesLibrary } from "./examples-library";
 import { GuidedTour, tourStorageKey } from "./guided-tour";
@@ -157,13 +157,27 @@ export function Workspace({ live }: { live: boolean }) {
   }
   function openSource(id: string | null) { setSourceId(id); reveal("evidence"); }
 
-  async function runCheck(id: string, task: Task, answer: Answer, sources: Source[]) {
+  /**
+   * Verify → Correct → Deliver. The first complete check may trigger one targeted revision of failed claims,
+   * followed by a single recheck. Rechecks after a user edit never revise again.
+   */
+  async function runCheck(id: string, task: Task, answer: Answer, sources: Source[], allowRevision = true) {
     checks.current.get(id)?.controller.abort();
     const controller = new AbortController(); checks.current.set(id, { controller, chatId });
     updateResponse(id, (response) => ({ ...response, state: "checking", evaluation: undefined }));
+    const check = (current: Answer) => api<Evaluation>({ action: "check", task, answer: current, sourceIds: sources.map(({ id }) => id) }, controller.signal);
     try {
-      const evaluation = await api<Evaluation>({ action: "check", task, answer, sourceIds: sources.map(({ id }) => id) }, controller.signal);
-      if (!controller.signal.aborted) updateResponse(id, (response) => ({ ...response, state: evaluation.status, evaluation, decisions: {} }));
+      const evaluation = await check(answer);
+      if (controller.signal.aborted) return;
+      const corrected = allowRevision && evaluation.status === "complete" ? autoCorrect(answer, evaluation.checks) : null;
+      if (!corrected?.corrections.length) {
+        updateResponse(id, (response) => ({ ...response, state: evaluation.status, evaluation, decisions: {} }));
+        return;
+      }
+      updateResponse(id, (response) => ({ ...response, answer: corrected.answer, original: response.original ?? answer, corrections: corrected.corrections, state: "checking", evaluation: undefined, decisions: {} }));
+      setAnnouncement(`${corrected.corrections.map(({ label }) => label).join(". ")}. Rechecking the corrected answer.`);
+      const recheck = await check(corrected.answer);
+      if (!controller.signal.aborted) updateResponse(id, (response) => ({ ...response, state: recheck.status, evaluation: recheck, decisions: {} }));
     } catch {
       if (!controller.signal.aborted) updateResponse(id, (response) => ({ ...response, state: "incomplete" }));
     } finally { if (checks.current.get(id)?.controller === controller) checks.current.delete(id); }
@@ -181,7 +195,7 @@ export function Workspace({ live }: { live: boolean }) {
         try {
           const { answer, sources } = await api<{ answer: Answer; sources: Source[] }>({ action: "answer", task }, controller.signal);
           if (controller.signal.aborted) return;
-          updateResponse(id, (response) => ({ ...response, answer, sources, state: answer.mode === "general" ? undefined : "checking" }));
+          updateResponse(id, (response) => ({ ...response, answer, sources, original: undefined, corrections: undefined, state: answer.mode === "general" ? undefined : "checking" }));
           if (answer.mode !== "general") void runCheck(id, task, answer, sources);
         } catch (error) {
           if (!controller.signal.aborted) updateResponse(id, (response) => ({ ...response, error: error instanceof Error ? error.message : "The answer could not be generated." }));
@@ -309,14 +323,14 @@ export function Workspace({ live }: { live: boolean }) {
     if (tourOpen) closeTour();
     const sameDraft = !turns.length && draft === example.prompt && document?.id === example.document.id;
     const newExampleChat = hasContent(chat) && !sameDraft;
-    const selection: LensSelection[] = example.generalAnswer ? [{ mode: "general" }, { mode: example.mode }] : [{ mode: example.mode }];
+    const selection: LensSelection[] = example.lenses.map((mode) => ({ mode }));
     const fillDraft = (item: Chat) => ({ ...item, lenses: selection, draft: example.prompt, exampleLens: example.mode, document: example.document });
     if (newExampleChat) {
       const next = fillDraft(freshChat(crypto.randomUUID()));
       setChatSession((previous) => ({ activeId: next.id, chats: [next, ...previous.chats] }));
     } else updateChat(chatId, fillDraft);
     dismissChatViews();
-    const lensNames = example.generalAnswer ? `General Chat and ${personas[example.mode].label}` : personas[example.mode].label;
+    const lensNames = example.lenses.map((mode) => personas[mode].label).join(", ");
     setAnnouncement(`${example.title} loaded with ${lensNames} and a sample document.`);
     requestAnimationFrame(() => sendButton.current?.focus({ preventScroll: true }));
   }
@@ -502,7 +516,7 @@ export function Workspace({ live }: { live: boolean }) {
       </div>
     </main>
     {panel && <button className="drawer-backdrop review-backdrop" onClick={closeReview} aria-label="Dismiss review panel" />}
-    {panel && <div ref={reviewer} className="review-wrap" role={compactReview ? "dialog" : undefined} aria-modal={compactReview || undefined} aria-label={compactReview ? "Answer review" : undefined}><Review tab={tab} onTab={setTab} close={closeReview} document={document} sources={panelSources} activeSource={sourceId} openSource={openSource} loadSample={() => changeDocument(sample)} sampleName={sample.filename} remove={() => changeDocument(null)} live={live} lens={selected?.answer?.mode} lensLabel={selected ? roleLabel(selected.task) : undefined} pendingAnswer={Boolean(selected && !selected.answer && !selected.error)} answerId={(tab === "evidence" ? evidenceTurn : selected)?.answer?.id} state={selected?.state} evaluation={selected?.evaluation} decisions={selected?.decisions} decide={decide} recheck={() => { if (selected?.answer) void runCheck(selected.id, selected.task, selected.answer, selected.sources); }} /></div>}
+    {panel && <div ref={reviewer} className="review-wrap" role={compactReview ? "dialog" : undefined} aria-modal={compactReview || undefined} aria-label={compactReview ? "Answer review" : undefined}><Review tab={tab} onTab={setTab} close={closeReview} document={document} sources={panelSources} activeSource={sourceId} openSource={openSource} loadSample={() => changeDocument(sample)} sampleName={sample.filename} remove={() => changeDocument(null)} live={live} lens={selected?.answer?.mode} lensLabel={selected ? roleLabel(selected.task) : undefined} pendingAnswer={Boolean(selected && !selected.answer && !selected.error)} answerId={(tab === "evidence" ? evidenceTurn : selected)?.answer?.id} state={selected?.state} evaluation={selected?.evaluation} corrections={selected?.corrections} decisions={selected?.decisions} decide={decide} recheck={() => { if (selected?.answer) void runCheck(selected.id, selected.task, selected.answer, selected.sources, !selected.original && !selected.corrections?.length); }} /></div>}
     <div className="sr-only" role="status" aria-live="polite">{announcement}</div>
     {tourOpen && !dialog && !menu && !left && !(panel && compactReview) && <GuidedTour examplesVisible={!turns.length && !exampleReady} checksVisible={Boolean(latestExpertResponse)} close={closeTour} />}
     {dialog === "attachment" && <Attachment close={() => setDialog(null)} add={changeDocument} sample={sample} live={live} />}

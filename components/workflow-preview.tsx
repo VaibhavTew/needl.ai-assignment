@@ -1,38 +1,57 @@
-import { BookOpen, ChevronDown, ListChecks } from "lucide-react";
-import type { Task } from "@/lib/contracts";
-import type { TurnResponse } from "./chat-session";
+import { BookOpen, Check, ChevronDown, CircleAlert, ListChecks, LoaderCircle, Minus } from "lucide-react";
+import { summarizeReview } from "@/lib/checks";
+import { roleLabel, type TurnResponse } from "./chat-session";
 
-const finance = {
-  stock: ["Read the company briefing", "Weigh growth, valuation and downside", "Check evidence and investment relevance"],
-  general: ["Identify figures, periods and units", "Analyze the financial question", "Check evidence and financial relevance"],
-};
-const design = {
-  website: ["Read the site brief and task observations", "Prioritize friction in the main user journey", "Check evidence, UX relevance and accessibility"],
-  general: ["Identify the audience, task and available material", "Prioritize user friction and design changes", "Check evidence and the validation plan"],
-};
+type StepState = "done" | "active" | "waiting" | "skipped" | "attention";
+const stepIcons = { done: Check, active: LoaderCircle, waiting: Minus, skipped: Minus, attention: CircleAlert };
+const stepLabels: Record<StepState, string> = { done: "Done", active: "In progress", waiting: "Waiting", skipped: "Not run", attention: "Needs attention" };
 
-function planFor(task: Task) {
-  const question = task.prompt.toLowerCase();
-  if (task.mode === "finance") return /\b(stock|invest\w*|shares?|equity)\b/.test(question) ? finance.stock : finance.general;
-  if (task.mode === "design") return /\b(website|site|webpage|booking)\b/.test(question) ? design.website : design.general;
-}
-
+/** The Expert Mode pipeline for one answer: Choose → Generate → Verify → Correct → Deliver. */
 export function WorkflowPreview({ turn, expandSample = true }: { turn: TurnResponse; expandSample?: boolean }) {
-  const plan = planFor(turn.task);
-  if (!plan) return null;
-  const status = turn.error ? "Answer interrupted"
-    : !turn.answer ? "Preparing answer"
-    : turn.state === "complete" ? "Review ready"
-    : turn.state === "checking" ? "Checking answer"
-    : turn.state === "stale" ? "Revision needs recheck"
+  const { task, answer, state, evaluation, corrections = [], error } = turn;
+  if (task.mode === "general") return null;
+  const checking = state === "checking";
+  const rechecking = checking && corrections.length > 0;
+  const summary = evaluation && state === "complete" ? summarizeReview(evaluation, corrections) : null;
+  const failing = summary ? summary.failed : 0;
+  const steps: { title: string; detail: string; state: StepState }[] = [
+    { title: "Choose", detail: `${roleLabel(task)}: role, lens and rubric`, state: "done" },
+    { title: "Generate", detail: task.document ? "Answer with the retrieved source passages" : "Answer without a source", state: error ? "attention" : answer ? "done" : "active" },
+    {
+      title: "Verify", detail: state === "preview" ? "Scored in live analysis" : task.mode === "finance" ? "Rubric, source match and calculator" : "Rubric and source match",
+      state: !answer ? "waiting" : state === "preview" ? "skipped" : checking && !rechecking ? "active" : state === "incomplete" ? "attention" : "done",
+    },
+    {
+      title: "Correct",
+      detail: corrections.length ? `${corrections.length} targeted ${corrections.length === 1 ? "fix" : "fixes"}, then rechecked` : failing ? "No safe correction: shown as unresolved" : summary ? "No failed checks to correct" : "One targeted revision if a check fails",
+      state: rechecking ? "active" : corrections.length ? "done" : summary ? (failing ? "attention" : "skipped") : "waiting",
+    },
+    {
+      title: "Deliver", detail: summary ? (summary.verified ? "Verified: every material check passed" : "Not verified: gaps shown below the answer") : "Answer, evidence and gaps",
+      state: summary ? (summary.verified ? "done" : "attention") : "waiting",
+    },
+  ];
+  const status = error ? "Answer interrupted"
+    : !answer ? "Generating"
+    : rechecking ? "Rechecking after correction"
+    : checking ? "Verifying"
+    : state === "preview" ? "Checklist preview"
+    : state === "stale" ? "Edited · recheck needed"
+    : summary ? (summary.verified ? "Verified" : "Delivered with gaps")
     : "Review incomplete";
-  const hasSample = turn.task.document?.kind === "sample";
+  const hasSample = task.document?.kind === "sample";
   return <details className="workflow-preview" open={hasSample && expandSample || undefined}>
-    <summary><ListChecks size={15} /><strong>Workflow preview</strong><span>{status}</span><ChevronDown size={14} /></summary>
+    <summary><ListChecks size={15} /><strong>How this answer was checked</strong><span>{status}</span><ChevronDown size={14} /></summary>
     <div className="workflow-body">
-      <p>Illustrative steps for this question</p>
-      <ol>{plan.map((step, index) => <li key={step}><span aria-hidden="true">{index + 1}</span>{step}</li>)}</ol>
-      {!turn.task.document && <p className="workflow-source"><BookOpen size={13} /> Add a source to check factual claims.</p>}
+      <ol>{steps.map((step, index) => {
+        const Icon = stepIcons[step.state];
+        return <li key={step.title} className={`step-${step.state}`}>
+          <span className="step-number" aria-hidden="true">{index + 1}</span>
+          <span className="step-text"><strong>{step.title}</strong> {step.detail}</span>
+          <span className="step-state" title={stepLabels[step.state]}><Icon size={12} className={step.state === "active" ? "spin" : undefined} aria-hidden="true" /><span className="sr-only">{stepLabels[step.state]}</span></span>
+        </li>;
+      })}</ol>
+      {!task.document && <p className="workflow-source"><BookOpen size={13} /> Add a source so claims and figures can be checked.</p>}
     </div>
   </details>;
 }
