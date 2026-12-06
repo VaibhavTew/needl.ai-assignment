@@ -1,10 +1,10 @@
-import { ArrowRight, CircleCheck, Layers3, Paperclip, ShieldCheck } from "lucide-react";
+import { ArrowRight, CircleCheck, Columns2, Layers3, Paperclip, ShieldCheck } from "lucide-react";
 import { walkthroughs, type Walkthrough } from "@/lib/walkthroughs";
 import { personas } from "@/lib/personas";
 import { lensIcons, Mark } from "./ui";
 
 const steps = [
-  { icon: Layers3, title: "Choose an expert", detail: "Work with a Financial Analyst or UX Designer." },
+  { icon: Layers3, title: "Choose your lenses", detail: "Pick one lens or compare answers from several." },
   { icon: Paperclip, title: "Add evidence", detail: "Attach a report or paste website notes." },
   { icon: ShieldCheck, title: "Check the answer", detail: "See what supports it and how well it fits the task." },
 ];
@@ -30,9 +30,9 @@ export function StarterExamples({ select }: { select: (example: Walkthrough) => 
     </div>
     <div className="starter-grid">
       {walkthroughs.map((example, index) => {
-        const Icon = lensIcons[example.mode];
+        const Icon = example.generalAnswer ? Columns2 : lensIcons[example.mode];
         return <button className="starter-card" key={example.id} data-tour={index === 0 ? "starter-example" : undefined} onClick={() => select(example)}>
-          <span className="starter-role"><Icon size={15} />{personas[example.mode].label}</span>
+          <span className="starter-role"><Icon size={15} />{example.generalAnswer ? "General Chat + " : ""}{personas[example.mode].label}</span>
           <strong>{example.title}</strong>
           <span className="starter-description">{example.description}</span>
           <span className="starter-action">Use example <ArrowRight size={14} /></span>
@@ -42,12 +42,12 @@ export function StarterExamples({ select }: { select: (example: Walkthrough) => 
   </section>;
 }
 
-export function ExampleReady({ label, browse }: { label: string; browse: () => void }) {
+export function ExampleReady({ label, multiple, browse }: { label: string; multiple: boolean; browse: () => void }) {
   return <section className="example-ready" aria-labelledby="ready-title">
     <span className="tile-icon"><CircleCheck size={18} /></span>
     <div>
       <h1 id="ready-title">Example ready to send</h1>
-      <p>The {label} will use the attached fictional material. Send the question to see the answer and its review.</p>
+      <p>{multiple ? "Send the question to compare answers from your selected lenses using the attached fictional material." : `${label} will use the attached fictional material to answer your question.`}</p>
     </div>
     <button className="example-link" onClick={browse}>Switch example <ArrowRight size={14} /></button>
   </section>;

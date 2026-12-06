@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Image from "next/image";
-import { ArrowUp, BookOpen, Check as CheckIcon, ChevronDown, CircleHelp, Copy, FileText, LoaderCircle, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightOpen, Pencil, Plus, RotateCcw, ShieldCheck, Square, SquarePen, Trash2, UserRound, X } from "lucide-react";
+import { ArrowUp, BookOpen, Check as CheckIcon, ChevronDown, CircleHelp, Columns2, FileText, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightOpen, Pencil, Plus, Square, SquarePen, Trash2, UserRound, X } from "lucide-react";
 import type { Answer, Check, CustomPersona, Document, Evaluation, Source, Task } from "@/lib/contracts";
-import { expertModes, personas } from "@/lib/personas";
+import { composerModes, personas } from "@/lib/personas";
 import { walkthroughs, type Walkthrough } from "@/lib/walkthroughs";
 import { chunkDocument } from "@/lib/sources";
 import { revise } from "@/lib/checks";
@@ -13,16 +13,14 @@ import { ExamplesLibrary } from "./examples-library";
 import { GuidedTour, tourStorageKey } from "./guided-tour";
 import { PersonaEditor } from "./persona-editor";
 import { personaStorageKey, readPersonas } from "./persona-library";
+import { ResponseCard } from "./response-card";
 import { Review } from "./review";
 import { ExampleReady, ExpertIntro, StarterExamples } from "./start-guide";
-import { api, lensIcons, Markdown, Mark, Modal } from "./ui";
-import { WorkflowPreview } from "./workflow-preview";
-import { chatTitle, freshChat, hasContent, readChatSession, restoreTurn, storageKey, type Chat, type ChatSession, type Turn } from "./chat-session";
+import { api, lensIcons, Modal } from "./ui";
+import { chatHistory, chatTitle, defaultLens, freshChat, hasContent, lensKey, readChatSession, restoreResponse, roleLabel, storageKey, type Chat, type ChatSession, type LensSelection, type Turn, type TurnResponse } from "./chat-session";
 
 const initial: ChatSession = { activeId: "initial", chats: [freshChat("initial")] };
 const compactReviewQuery = "(max-width: 990px)";
-
-function roleLabel(task: Task) { return task.mode === "custom" ? task.persona.label : personas[task.mode].label; }
 
 function subscribeToReviewWidth(update: () => void) {
   const query = window.matchMedia(compactReviewQuery);
@@ -39,7 +37,7 @@ export function Workspace({ live }: { live: boolean }) {
   const [panel, setPanel] = useState(false);
   const [tab, setTab] = useState<"evidence" | "quality">("evidence");
   const [sourceId, setSourceId] = useState<string | null>(null);
-  const [turnId, setTurnId] = useState<string | null>(null);
+  const [responseId, setResponseId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"attachment" | "examples" | "persona" | "clear" | "delete" | "about" | null>(null);
   const [customPersonas, setCustomPersonas] = useState<CustomPersona[]>([]);
   const [editingPersona, setEditingPersona] = useState<CustomPersona | null>(null);
@@ -58,24 +56,27 @@ export function Workspace({ live }: { live: boolean }) {
   const reviewTrigger = useRef<HTMLElement | null>(null);
   const historyNav = useRef<HTMLElement>(null);
   const navTrigger = useRef<HTMLButtonElement>(null);
-  const requests = useRef(new Map<string, { controller: AbortController; turnId: string }>());
+  const requests = useRef(new Map<string, { controller: AbortController; pending: Set<string> }>());
   const checks = useRef(new Map<string, { controller: AbortController; chatId: string }>());
   const chat = chatSession.chats.find(({ id }) => id === chatSession.activeId) ?? chatSession.chats[0];
   const { id: chatId, document, turns, draft, exampleLens } = chat;
-  const custom = chat.mode === "custom" ? customPersonas.find(({ id }) => id === chat.personaId) : undefined;
-  const builtInMode = chat.mode === "custom" ? "finance" : chat.mode;
-  const mode = custom ? "custom" : builtInMode;
-  const label = custom?.label ?? personas[builtInMode].label;
-  const sample = walkthroughs.find((example) => example.mode === builtInMode)!.document;
+  const availableLenses = chat.lenses.filter((lens) => lens.mode !== "custom" || customPersonas.some(({ id }) => id === lens.personaId));
+  const lenses = availableLenses.length ? availableLenses : [defaultLens];
+  const lensKeys = new Set(lenses.map(lensKey));
+  const primary = lenses[0];
+  const primaryLabel = primary.mode === "custom" ? customPersonas.find(({ id }) => id === primary.personaId)!.label : personas[primary.mode].label;
+  const label = lenses.length > 1 ? `${lenses.length} lenses` : primaryLabel;
+  const sample = (walkthroughs.find((example) => lenses.some(({ mode }) => mode === example.mode)) ?? walkthroughs[0]).document;
   const busy = generating.includes(chatId);
-  const selected = turns.find(({ id }) => id === turnId) ?? turns.at(-1);
-  const evidenceTurn = turnId ? selected : undefined;
+  const responses = turns.flatMap((turn) => turn.responses);
+  const selected = responses.find(({ id }) => id === responseId) ?? responses.at(-1);
+  const evidenceTurn = responseId ? selected : undefined;
   const panelSources = tab === "evidence" && !evidenceTurn?.answer ? document ? chunkDocument(document) : [] : selected?.sources ?? [];
-  const latestAnswer = turns.at(-1)?.answer?.id;
-  const latestExpertTurn = turns.findLast((turn) => turn.answer && turn.answer.mode !== "general");
-  const Lens = custom ? UserRound : lensIcons[builtInMode];
+  const latestAnswer = turns.at(-1)?.responses.find(({ answer }) => answer)?.answer?.id;
+  const latestExpertResponse = responses.findLast(({ answer }) => answer && answer.mode !== "general");
+  const Lens = lenses.length > 1 ? Columns2 : primary.mode === "custom" ? UserRound : lensIcons[primary.mode];
   const activeChats = chatSession.chats.filter((item) => item.turns.length || (item.id !== chatId && hasContent(item)));
-  const hasReview = Boolean(document || turns.some(({ answer, sources }) => answer && (answer.mode !== "general" || sources.length)));
+  const hasReview = Boolean(document || responses.some(({ answer, sources }) => answer && (answer.mode !== "general" || sources.length)));
   const exampleReady = !turns.length && Boolean(exampleLens && draft.trim() && document);
   const browseExamples = () => setDialog("examples");
 
@@ -140,44 +141,52 @@ export function Workspace({ live }: { live: boolean }) {
     setChatSession((previous) => ({ ...previous, chats: previous.chats.map((item) => item.id === id ? update(item) : item) }));
   }
 
-  function updateTurn(id: string, update: (turn: Turn) => Turn) {
-    updateChat(chatId, (previous) => ({ ...previous, turns: previous.turns.map((turn) => turn.id === id ? update(turn) : turn) }));
+  function updateResponses(update: (response: TurnResponse) => TurnResponse) {
+    updateChat(chatId, (previous) => ({ ...previous, turns: previous.turns.map((turn) => ({ ...turn, responses: turn.responses.map(update) })) }));
+  }
+  function updateResponse(id: string, update: (response: TurnResponse) => TurnResponse) {
+    updateResponses((response) => response.id === id ? update(response) : response);
   }
   function reveal(next: "evidence" | "quality") {
     if (!panel) reviewTrigger.current = window.document.activeElement as HTMLElement | null;
     setTab(next); setPanel(true);
   }
   function closeReview() { setPanel(false); requestAnimationFrame(() => reviewTrigger.current?.focus()); }
-  function reviewTurn(turn: Turn, next: "evidence" | "quality") {
-    setTurnId(turn.id); setSourceId(null); reveal(next);
+  function reviewResponse(response: TurnResponse, next: "evidence" | "quality") {
+    setResponseId(response.id); setSourceId(null); reveal(next);
   }
   function openSource(id: string | null) { setSourceId(id); reveal("evidence"); }
 
   async function runCheck(id: string, task: Task, answer: Answer, sources: Source[]) {
     checks.current.get(id)?.controller.abort();
     const controller = new AbortController(); checks.current.set(id, { controller, chatId });
-    updateTurn(id, (turn) => ({ ...turn, state: "checking", evaluation: undefined }));
+    updateResponse(id, (response) => ({ ...response, state: "checking", evaluation: undefined }));
     try {
       const evaluation = await api<Evaluation>({ action: "check", task, answer, sourceIds: sources.map(({ id }) => id) }, controller.signal);
-      if (!controller.signal.aborted) updateTurn(id, (turn) => ({ ...turn, state: evaluation.status, evaluation, decisions: {} }));
+      if (!controller.signal.aborted) updateResponse(id, (response) => ({ ...response, state: evaluation.status, evaluation, decisions: {} }));
     } catch {
-      if (!controller.signal.aborted) updateTurn(id, (turn) => ({ ...turn, state: "incomplete" }));
+      if (!controller.signal.aborted) updateResponse(id, (response) => ({ ...response, state: "incomplete" }));
     } finally { if (checks.current.get(id)?.controller === controller) checks.current.delete(id); }
   }
 
-  async function runAnswer(turn: Turn) {
+  async function runAnswers(batch: TurnResponse[]) {
     if (requests.current.has(chatId)) return;
     const controller = new AbortController();
-    requests.current.set(chatId, { controller, turnId: turn.id });
+    const pending = new Set(batch.map(({ id }) => id));
+    requests.current.set(chatId, { controller, pending });
     setGenerating((ids) => [...ids, chatId]);
-    updateTurn(turn.id, (item) => ({ ...item, error: undefined }));
+    updateResponses((response) => batch.some(({ id }) => id === response.id) ? { ...response, error: undefined } : response);
     try {
-      const { answer, sources } = await api<{ answer: Answer; sources: Source[] }>({ action: "answer", task: turn.task }, controller.signal);
-      if (controller.signal.aborted) return;
-      updateTurn(turn.id, (item) => ({ ...item, answer, sources, state: answer.mode === "general" ? undefined : "checking" }));
-      if (answer.mode !== "general") void runCheck(turn.id, turn.task, answer, sources);
-    } catch (error) {
-      if (!controller.signal.aborted) updateTurn(turn.id, (item) => ({ ...item, error: error instanceof Error ? error.message : "The answer could not be generated." }));
+      await Promise.all(batch.map(async ({ id, task }) => {
+        try {
+          const { answer, sources } = await api<{ answer: Answer; sources: Source[] }>({ action: "answer", task }, controller.signal);
+          if (controller.signal.aborted) return;
+          updateResponse(id, (response) => ({ ...response, answer, sources, state: answer.mode === "general" ? undefined : "checking" }));
+          if (answer.mode !== "general") void runCheck(id, task, answer, sources);
+        } catch (error) {
+          if (!controller.signal.aborted) updateResponse(id, (response) => ({ ...response, error: error instanceof Error ? error.message : "The answer could not be generated." }));
+        } finally { pending.delete(id); }
+      }));
     } finally {
       if (requests.current.get(chatId)?.controller === controller) {
         requests.current.delete(chatId);
@@ -189,17 +198,30 @@ export function Workspace({ live }: { live: boolean }) {
   function send() {
     if (!draft.trim() || requests.current.has(chatId) || !ready) return;
     if (tourOpen) closeTour();
-    const history: Task["history"] = turns.flatMap(({ task, answer }) => answer ? [{ role: "user" as const, content: task.prompt }, { role: "assistant" as const, content: answer.markdown.slice(0, 4000) }] : []).slice(-12);
-    const context = { prompt: draft.trim(), history, document };
-    const task: Task = custom ? { ...context, mode: "custom", persona: custom } : { ...context, mode: builtInMode };
-    const turn: Turn = { id: crypto.randomUUID(), task, sources: [] };
+    const context = { prompt: draft.trim(), history: chatHistory(turns), document };
+    const batch = lenses.map((lens): TurnResponse => {
+      const task: Task = lens.mode === "custom"
+        ? { ...context, mode: "custom", persona: customPersonas.find(({ id }) => id === lens.personaId)! }
+        : { ...context, mode: lens.mode };
+      return { id: crypto.randomUUID(), task, sources: [] };
+    });
+    const turn: Turn = { id: crypto.randomUUID(), prompt: context.prompt, responses: batch };
     updateChat(chatId, (previous) => ({ ...previous, turns: [...previous.turns, turn], draft: "", exampleLens: null }));
-    if (exampleReady && !compactReview) reviewTurn(turn, "quality");
-    setMenu(false); void runAnswer(turn);
+    if (exampleReady && !compactReview && batch.length === 1 && batch[0].task.mode !== "general") reviewResponse(batch[0], "quality");
+    setMenu(false); void runAnswers(batch);
   }
 
-  function pickLens(selection: Pick<Chat, "mode" | "personaId">) {
-    updateChat(chatId, (previous) => ({ ...previous, ...selection }));
+  function toggleLens(selection: LensSelection) {
+    const key = lensKey(selection);
+    if (lenses.length === 1 && lensKeys.has(key)) {
+      setAnnouncement("Select another lens before removing this one.");
+      return;
+    }
+    const next = lensKeys.has(key) ? lenses.filter((lens) => lensKey(lens) !== key) : [...lenses, selection];
+    updateChat(chatId, (previous) => ({ ...previous, lenses: next }));
+  }
+
+  function closeLensPicker() {
     setMenu(false);
     requestAnimationFrame(() => lensButton.current?.focus());
   }
@@ -221,12 +243,14 @@ export function Workspace({ live }: { live: boolean }) {
       const library = readPersonas();
       if (editingPersona && !library.some(({ id }) => id === persona.id)) return "This persona was deleted in another tab. Reopen the editor to create it again.";
       const name = persona.label.toLowerCase();
-      if (expertModes.some((choice) => personas[choice].label.toLowerCase() === name) || library.some(({ id, label }) => id !== persona.id && label.toLowerCase() === name)) return "A persona with that name already exists.";
+      if (composerModes.some((choice) => personas[choice].label.toLowerCase() === name) || library.some(({ id, label }) => id !== persona.id && label.toLowerCase() === name)) return "A persona with that name already exists.";
       const next = editingPersona ? library.map((item) => item.id === persona.id ? persona : item) : [...library, persona];
       localStorage.setItem(personaStorageKey, JSON.stringify(next));
       setCustomPersonas(next);
-      pickLens({ mode: "custom", personaId: persona.id });
-      setDialog(null);
+      const lens: LensSelection = { mode: "custom", personaId: persona.id };
+      const selection = lenses.length === 1 ? [lens] : lensKeys.has(lensKey(lens)) ? lenses : [...lenses, lens];
+      updateChat(chatId, (previous) => ({ ...previous, lenses: selection }));
+      closePersonaEditor();
       setAnnouncement(`${persona.label} saved and selected.`);
       return null;
     } catch { return "This browser could not save the persona. Check that local storage is available."; }
@@ -237,7 +261,10 @@ export function Workspace({ live }: { live: boolean }) {
       const next = readPersonas().filter((item) => item.id !== id);
       localStorage.setItem(personaStorageKey, JSON.stringify(next));
       setCustomPersonas(next);
-      setChatSession((previous) => ({ ...previous, chats: previous.chats.map((item) => item.personaId === id ? { ...item, mode: "finance", personaId: undefined } : item) }));
+      setChatSession((previous) => ({ ...previous, chats: previous.chats.map((item) => {
+        const remaining = item.lenses.filter((lens) => lens.mode !== "custom" || lens.personaId !== id);
+        return { ...item, lenses: remaining.length ? remaining : [defaultLens] };
+      }) }));
       closePersonaEditor();
       setAnnouncement("Persona deleted from this browser.");
       return null;
@@ -259,36 +286,42 @@ export function Workspace({ live }: { live: boolean }) {
     running.controller.abort();
     requests.current.delete(chatId);
     setGenerating((ids) => ids.filter((id) => id !== chatId));
-    updateTurn(running.turnId, (turn) => ({ ...turn, error: "Response stopped. You can try again." }));
+    const stopped = new Set(running.pending);
+    updateResponses((response) => stopped.has(response.id) ? { ...response, error: "Response stopped. You can try again." } : response);
   }
 
   function changeDocument(next: Document | null) {
     const replacing = document && next?.id !== document.id;
     if (replacing) cancelWork(chatId);
-    updateChat(chatId, (previous) => ({ ...previous, document: next, exampleLens: replacing ? null : previous.exampleLens, turns: replacing ? previous.turns.map((turn) => turn.task.document?.id === document.id ? {
-      ...turn, sources: [], evaluation: undefined, decisions: undefined, task: { ...turn.task, document: null },
-      state: turn.answer && turn.answer.mode !== "general" ? "incomplete" : undefined,
-      error: turn.answer ? undefined : "The source was removed before this answer completed. Retry without the source.",
-    } : restoreTurn(turn)) : previous.turns }));
+    updateChat(chatId, (previous) => ({ ...previous, document: next, exampleLens: replacing ? null : previous.exampleLens, turns: replacing ? previous.turns.map((turn) => ({
+      ...turn,
+      responses: turn.responses.map((response) => response.task.document?.id === document.id ? {
+        ...response, sources: [], evaluation: undefined, decisions: undefined, task: { ...response.task, document: null },
+        state: response.answer && response.answer.mode !== "general" ? "incomplete" : undefined,
+        error: response.answer ? undefined : "The source was removed before this answer completed. Retry without the source.",
+      } : restoreResponse(response)),
+    })) : previous.turns }));
     setDialog(null); setSourceId(null); setTab("evidence");
-    if (next) { setTurnId(null); setAnnouncement(`${next.filename} attached.`); }
+    if (next) { setResponseId(null); setAnnouncement(`${next.filename} attached.`); }
     else setAnnouncement("Source removed from this chat.");
   }
   function prepare(example: Walkthrough) {
     if (tourOpen) closeTour();
     const sameDraft = !turns.length && draft === example.prompt && document?.id === example.document.id;
     const newExampleChat = hasContent(chat) && !sameDraft;
-    const fillDraft = (item: Chat) => ({ ...item, mode: example.mode, personaId: undefined, draft: example.prompt, exampleLens: example.mode, document: example.document });
+    const selection: LensSelection[] = example.generalAnswer ? [{ mode: "general" }, { mode: example.mode }] : [{ mode: example.mode }];
+    const fillDraft = (item: Chat) => ({ ...item, lenses: selection, draft: example.prompt, exampleLens: example.mode, document: example.document });
     if (newExampleChat) {
       const next = fillDraft(freshChat(crypto.randomUUID()));
       setChatSession((previous) => ({ activeId: next.id, chats: [next, ...previous.chats] }));
     } else updateChat(chatId, fillDraft);
     dismissChatViews();
-    setAnnouncement(`${example.title} loaded with the ${personas[example.mode].label} role and sample document.`);
+    const lensNames = example.generalAnswer ? `General Chat and ${personas[example.mode].label}` : personas[example.mode].label;
+    setAnnouncement(`${example.title} loaded with ${lensNames} and a sample document.`);
     requestAnimationFrame(() => sendButton.current?.focus({ preventScroll: true }));
   }
   function dismissChatViews() {
-    setTurnId(null); setSourceId(null); setPanel(false); setMenu(false); setLeft(false); setDialog(null); setCopied(null);
+    setResponseId(null); setSourceId(null); setPanel(false); setMenu(false); setLeft(false); setDialog(null); setCopied(null);
   }
   function openChat(id: string) {
     setChatSession((previous) => ({ ...previous, activeId: id }));
@@ -343,11 +376,11 @@ export function Workspace({ live }: { live: boolean }) {
     if (!selected?.answer || selected.state === "checking" || selected.decisions?.[check.id]) return;
     const current = selected.answer;
     if (decision === "retained") {
-      updateTurn(selected.id, (turn) => ({ ...turn, decisions: { ...turn.decisions, [check.id]: decision } })); return;
+      updateResponse(selected.id, (response) => ({ ...response, decisions: { ...response.decisions, [check.id]: decision } })); return;
     }
     const result = revise(current, [check]);
     if (!result.changedClaims.length) { setAnnouncement("The original wording changed. Recheck the answer first."); return; }
-    updateTurn(selected.id, (turn) => ({ ...turn, answer: result.answer, original: turn.original ?? current, state: "stale", decisions: { ...turn.decisions, [check.id]: decision } }));
+    updateResponse(selected.id, (response) => ({ ...response, answer: result.answer, original: response.original ?? current, state: "stale", decisions: { ...response.decisions, [check.id]: decision } }));
     setAnnouncement("Correction applied. You can recheck the revised answer.");
   }
 
@@ -390,56 +423,38 @@ export function Workspace({ live }: { live: boolean }) {
         <div className="header-actions">
           {hasReview && <button className={`scope ${panel ? "active" : ""}`} aria-expanded={panel} onClick={() => {
             if (panel) { closeReview(); return; }
-            const target = [...turns].reverse().find(({ answer, sources }) => answer && (answer.mode !== "general" || sources.length));
-            if (target) reviewTurn(target, target.answer?.mode === "general" ? "evidence" : "quality");
-            else { setTurnId(null); setSourceId(null); reveal("evidence"); }
+            const target = responses.findLast(({ answer, sources }) => answer && (answer.mode !== "general" || sources.length));
+            if (target) reviewResponse(target, target.answer?.mode === "general" ? "evidence" : "quality");
+            else { setResponseId(null); setSourceId(null); reveal("evidence"); }
           }}><PanelRightOpen size={15} /><span>Review</span></button>}
           <button className="icon-button" aria-label="Take a tour" title="Take a tour" onClick={() => setTourOpen(true)}><CircleHelp size={17} /></button>
           <span className="mobile-demo">{live ? "Live" : "Demo"}<i /></span>
         </div>
       </header>
       <div className={`chat-body ${turns.length ? "has-turns" : "start-chat"}${exampleReady ? " has-example" : ""}`}>
-        {turns.length ? <div className="conversation" aria-label="Conversation">
+        {turns.length ? <div className={`conversation${turns.some((turn) => turn.responses.length > 1) ? " has-parallel-responses" : ""}`} aria-label="Conversation">
           {turns.map((turn) => {
-            const Icon = turn.task.mode === "custom" ? UserRound : lensIcons[turn.task.mode];
-            const attentionCount = turn.evaluation?.checks.filter(({ verdict }) => verdict === "contradicted" || verdict === "insufficient_evidence").length ?? 0;
-            return <div className="turn" key={turn.id}>
-              <div className="user-message"><span className="sr-only">You</span><p>{turn.task.prompt}</p></div>
-              <article className="answer">
-                <div className="answer-head">
-                  <span className={`tile-icon ${turn.task.mode}`}>{turn.task.mode === "general" ? <Mark size={16} /> : <Icon size={16} />}</span>
-                  <strong>{roleLabel(turn.task)}</strong>
-                  {!live && <span className="answer-tag">Demo</span>}
-                  {turn.answer?.revised && <span className="answer-tag revised">Revised</span>}
-                </div>
-                <WorkflowPreview turn={turn} />
-                {turn.answer ? <>
-                  <Markdown value={turn.answer.markdown} sources={turn.sources} openSource={(id) => { setTurnId(turn.id); openSource(id); }} />
-                  {turn.answer.assumptions.length > 0 && <details className="answer-detail"><summary>Assumptions</summary><ul>{turn.answer.assumptions.map((assumption, index) => <li key={index}>{assumption}</li>)}</ul></details>}
-                  {turn.original && <details className="answer-detail"><summary>Original answer</summary><Markdown value={turn.original.markdown} sources={turn.sources} /></details>}
-                  {turn.answer.notices.map((notice) => <p className="review-note" key={notice}>{notice}</p>)}
-                  <div className="answer-actions">
-                    {turn.task.mode !== "general" && <button className="answer-review" data-tour={turn.id === latestExpertTurn?.id ? "answer-checks" : undefined} onClick={() => reviewTurn(turn, "quality")}>
-                      {turn.state === "checking" ? <LoaderCircle size={14} className="spin" /> : <ShieldCheck size={15} />}
-                      {turn.state === "checking" ? "Checking answer…" : turn.state === "preview" ? "View checklist" : turn.state === "incomplete" ? "Check incomplete" : turn.state === "stale" ? "Review revision" : "View checks"}
-                      {turn.state === "complete" && attentionCount > 0 && <span>{attentionCount} to review</span>}
-                    </button>}
-                    {turn.sources.length > 0 && <button onClick={() => reviewTurn(turn, "evidence")} aria-label="View sources"><FileText size={14} />Sources</button>}
-                    <button className="copy-answer" onClick={() => { if (turn.answer) void copyAnswer(turn.answer); }} aria-label={copied === turn.answer.id ? "Copied answer" : "Copy answer"} title="Copy answer">
-                      {copied === turn.answer.id ? <CheckIcon size={15} /> : <Copy size={14} />}
-                    </button>
-                  </div>
-                </> : turn.error ? <div className="answer-error" role="alert"><p>{turn.error}</p><button className="text-button" disabled={busy} onClick={() => void runAnswer(turn)}><RotateCcw size={14} />Retry answer</button></div> : <p className="answer-loading" role="status"><LoaderCircle size={16} className="spin" />Preparing an answer…</p>}
-              </article>
+            const parallel = turn.responses.length > 1;
+            return <div className={parallel ? "turn comparison-turn" : "turn"} key={turn.id}>
+              <div className="user-message"><span className="sr-only">You</span><p>{turn.prompt}</p></div>
+              <div className={parallel ? "parallel-responses" : undefined}>
+                {turn.responses.map((response) => <ResponseCard
+                  key={response.id} response={response} parallel={parallel} live={live} busy={busy}
+                  copied={copied === response.answer?.id} tourTarget={response.id === latestExpertResponse?.id}
+                  review={(next) => reviewResponse(response, next)}
+                  openSource={(id) => { setResponseId(response.id); openSource(id); }}
+                  copy={copyAnswer} retry={() => void runAnswers([response])}
+                />)}
+              </div>
             </div>;
           })}
           <div ref={stream} />
-        </div> : exampleReady ? <ExampleReady label={label} browse={browseExamples} /> : <ExpertIntro />}
+        </div> : exampleReady ? <ExampleReady label={primaryLabel} multiple={lenses.length > 1} browse={browseExamples} /> : <ExpertIntro />}
         <div className="composer-wrap">
           <form className="composer" onSubmit={(event) => { event.preventDefault(); send(); }}>
             {document && <div className="composer-source">
               <FileText size={14} />
-              <button type="button" onClick={() => { setTurnId(null); setSourceId(null); reveal("evidence"); }}>{document.filename}</button>
+              <button type="button" onClick={() => { setResponseId(null); setSourceId(null); reveal("evidence"); }}>{document.filename}</button>
               <button type="button" className="mini-remove" aria-label="Remove attached source" onClick={() => changeDocument(null)}><X size={14} /></button>
             </div>}
             <label className="sr-only" htmlFor="chat-input">Message</label>
@@ -450,20 +465,29 @@ export function Workspace({ live }: { live: boolean }) {
               <div className="composer-left">
                 <button type="button" className="icon-button attach-button" data-tour="attach-source" onClick={() => setDialog("attachment")} aria-label="Add a source" title="Add a source"><Plus size={19} /></button>
                 <div ref={popover} className="lens-control">
-                  <button type="button" className={`lens-button ${mode}`} data-tour="lens-picker" aria-label={`Expert Mode lens: ${label}`} aria-expanded={menu} aria-controls={menu ? "lens-menu" : undefined} ref={lensButton} onClick={() => setMenu(!menu)}>
+                  <button type="button" className={`lens-button ${lenses.length === 1 ? primary.mode : ""}`} data-tour="lens-picker" aria-label={`Expert Mode lens: ${label}`} aria-expanded={menu} aria-controls={menu ? "lens-menu" : undefined} ref={lensButton} onClick={() => setMenu(!menu)}>
                     <Lens size={15} /><span>{label}</span><ChevronDown size={13} />
                   </button>
-                  {menu && <div className="lens-menu" id="lens-menu" aria-label="Professional lenses">
+                  {menu && <div className="lens-menu" id="lens-menu" role="group" aria-label="Answer lenses">
                     <div className="lens-options">
                       <span className="lens-menu-label">ANSWER LENS</span>
-                      {expertModes.map((choice) => { const Icon = lensIcons[choice]; return <button className="lens-option" key={choice} type="button" aria-pressed={mode === choice} onClick={() => pickLens({ mode: choice, personaId: undefined })}><span className={`tile-icon ${choice}`}><Icon size={16} /></span><span><strong>{personas[choice].label}</strong><small>{personas[choice].summary}</small></span>{mode === choice && <CheckIcon size={15} className="selected-lens" />}</button>; })}
+                      <p className="lens-menu-hint">Select multiple lenses to compare answers.</p>
+                      {composerModes.map((choice) => {
+                        const Icon = lensIcons[choice];
+                        const selected = lensKeys.has(choice);
+                        return <button className="lens-option" key={choice} type="button" aria-pressed={selected} onClick={() => toggleLens({ mode: choice })}><span className={`tile-icon ${choice}`}><Icon size={16} /></span><span><strong>{personas[choice].label}</strong><small>{personas[choice].summary}</small></span><span className="selected-lens" aria-hidden="true">{selected && <CheckIcon size={12} />}</span></button>;
+                      })}
                       {customPersonas.length > 0 && <span className="lens-menu-label persona-menu-label">YOUR PERSONAS</span>}
-                      {customPersonas.map((item) => <div className="custom-lens-row" key={item.id}>
-                        <button className="lens-option" type="button" aria-pressed={custom?.id === item.id} onClick={() => pickLens({ mode: "custom", personaId: item.id })}><span className="tile-icon"><UserRound size={16} /></span><span className="custom-lens-name"><strong>{item.label}</strong></span>{custom?.id === item.id && <CheckIcon size={15} className="selected-lens" />}</button>
-                        <button type="button" className="icon-button" aria-label={`Edit ${item.label}`} title={`Edit ${item.label}`} onClick={() => openPersonaEditor(item)}><Pencil size={14} /></button>
-                      </div>)}
+                      {customPersonas.map((item) => {
+                        const lens: LensSelection = { mode: "custom", personaId: item.id };
+                        const selected = lensKeys.has(lensKey(lens));
+                        return <div className="custom-lens-row" key={item.id}>
+                          <button className="lens-option" type="button" aria-pressed={selected} onClick={() => toggleLens(lens)}><span className="tile-icon"><UserRound size={16} /></span><span className="custom-lens-name"><strong>{item.label}</strong></span><span className="selected-lens" aria-hidden="true">{selected && <CheckIcon size={12} />}</span></button>
+                          <button type="button" className="icon-button" aria-label={`Edit ${item.label}`} title={`Edit ${item.label}`} onClick={() => openPersonaEditor(item)}><Pencil size={14} /></button>
+                        </div>;
+                      })}
                     </div>
-                    <button type="button" className="new-persona" onClick={() => openPersonaEditor(null)}><Plus size={16} />Create persona</button>
+                    <div className="lens-menu-actions"><button type="button" className="new-persona" onClick={() => openPersonaEditor(null)}><Plus size={16} />Create persona</button><button type="button" className="primary-button" onClick={closeLensPicker}>Done</button></div>
                   </div>}
                 </div>
               </div>
@@ -480,7 +504,7 @@ export function Workspace({ live }: { live: boolean }) {
     {panel && <button className="drawer-backdrop review-backdrop" onClick={closeReview} aria-label="Dismiss review panel" />}
     {panel && <div ref={reviewer} className="review-wrap" role={compactReview ? "dialog" : undefined} aria-modal={compactReview || undefined} aria-label={compactReview ? "Answer review" : undefined}><Review tab={tab} onTab={setTab} close={closeReview} document={document} sources={panelSources} activeSource={sourceId} openSource={openSource} loadSample={() => changeDocument(sample)} sampleName={sample.filename} remove={() => changeDocument(null)} live={live} lens={selected?.answer?.mode} lensLabel={selected ? roleLabel(selected.task) : undefined} pendingAnswer={Boolean(selected && !selected.answer && !selected.error)} answerId={(tab === "evidence" ? evidenceTurn : selected)?.answer?.id} state={selected?.state} evaluation={selected?.evaluation} decisions={selected?.decisions} decide={decide} recheck={() => { if (selected?.answer) void runCheck(selected.id, selected.task, selected.answer, selected.sources); }} /></div>}
     <div className="sr-only" role="status" aria-live="polite">{announcement}</div>
-    {tourOpen && !dialog && !menu && !left && !(panel && compactReview) && <GuidedTour examplesVisible={!turns.length && !exampleReady} checksVisible={Boolean(latestExpertTurn)} close={closeTour} />}
+    {tourOpen && !dialog && !menu && !left && !(panel && compactReview) && <GuidedTour examplesVisible={!turns.length && !exampleReady} checksVisible={Boolean(latestExpertResponse)} close={closeTour} />}
     {dialog === "attachment" && <Attachment close={() => setDialog(null)} add={changeDocument} sample={sample} live={live} />}
     {dialog === "examples" && <ExamplesLibrary close={() => setDialog(null)} select={prepare} />}
     {dialog === "persona" && <PersonaEditor persona={editingPersona} live={live} close={closePersonaEditor} save={savePersona} remove={removePersona} />}

@@ -4,7 +4,7 @@ import { personas, type WalkthroughMode } from "./personas";
 type Observation = { page: number; claim: string; excerpt: string; explanation: string; calculation?: Computation };
 export type Walkthrough = {
   id: string; mode: WalkthroughMode; title: string; description: string; prompt: string; document: Document;
-  answer: string; observations: Observation[]; rationale: string[];
+  answer: string; generalAnswer?: string; observations: Observation[]; rationale: string[]; rubricScores?: RawEvaluation["rubric"][number]["score"][];
 };
 
 const stock = {
@@ -22,7 +22,7 @@ const site = {
   keyboard: "During keyboard-only testing, the selected time slot had no visible focus indicator.",
 };
 
-export const walkthroughs: Walkthrough[] = [
+const singleLensWalkthroughs: Walkthrough[] = [
   {
     id: "stock-investment", mode: "finance", title: "Should I invest in this stock?", prompt: "Should I invest in this stock?",
     description: "Weigh growth, valuation and risk using a fictional company briefing.",
@@ -92,11 +92,68 @@ At **16× FY2025 diluted earnings** ($24 illustrative price ÷ $1.50 EPS), the u
   },
 ];
 
+const checkoutId = "checkout-redesign";
+const checkoutQuestion = "Should we redesign our checkout experience?";
+const shippingObservation = "In five checkout usability sessions, three shoppers looked for shipping costs before they appeared on the final step.";
+const completionLimit = "The study did not measure checkout completion.";
+const checkoutFinding = "The brief supports the shipping-cost observation. The effect on checkout completion still needs measurement.";
+
+const checkoutExample: Walkthrough = {
+  id: checkoutId, mode: "design", title: checkoutQuestion, prompt: checkoutQuestion,
+  description: "Compare how two lenses weigh the same checkout observations.",
+  document: {
+    id: checkoutId, filename: "Checkout usability brief", kind: "sample", truncated: false,
+    pages: [`${shippingObservation} ${completionLimit}`],
+  },
+  answer: `In the **checkout flow**, 3 of 5 shoppers **looked for shipping costs before they were shown on the final step** [source:checkout-redesign.1.1].
+
+**Likely impact:** uncertainty and frustration, possibly abandoned carts, but that is still a hypothesis because completion wasn’t measured. [source:checkout-redesign.1.1]
+
+Before a full redesign, I’d prioritize a **targeted improvement**:
+1. **Surface shipping costs earlier** in the flow, or make them easier to estimate upfront.
+2. **Test whether this reduces hesitation** and improves completion.
+
+**Validation plan**
+- Time to find shipping cost
+- Checkout completion rate
+
+Test with keyboard navigation and screen readers if the pricing disclosure is moved or expanded.`,
+  generalAnswer: `There is some evidence of a usability issue, but it is not enough on its own to conclude that a full redesign is needed.
+
+- In 3 of 5 usability sessions, shoppers tried to find shipping costs before they were shown on the final step [source:checkout-redesign.1.1].
+- The study did **not** measure checkout completion, so we do not know whether this issue is actually hurting conversions or just creating friction [source:checkout-redesign.1.1].
+
+A better next step would be to test smaller changes such as surfacing shipping estimates earlier, then measure impact on completion and drop-off.`,
+  observations: [
+    {
+      page: 1, claim: "In the checkout flow, 3 of 5 shoppers looked for shipping costs before they were shown on the final step.",
+      excerpt: shippingObservation, explanation: "The brief reports the count and where shipping costs first appeared.",
+    },
+    {
+      page: 1, claim: "completion wasn’t measured", excerpt: completionLimit,
+      explanation: checkoutFinding,
+    },
+  ],
+  rationale: [
+    "The answer cites the study and frames frustration and abandonment as hypotheses.",
+    "The recommendation focuses on when shoppers can find shipping costs in checkout.",
+    "The sessions help prioritize the change. Its effect on checkout completion is still unknown.",
+    "The answer proposes keyboard and screen-reader testing. The brief contains no accessibility observations.",
+    "The test measures both time to find shipping costs and checkout completion.",
+  ],
+  rubricScores: ["2", "2", "1", "1", "2"],
+};
+
+export const walkthroughs = [...singleLensWalkthroughs, checkoutExample];
+
 export function walkthroughAnswer(task: Task, sources: Source[]) {
-  const example = walkthroughs.find(({ mode, document, prompt }) =>
-    mode === task.mode && task.document?.kind === "sample" && task.document.id === document.id && task.prompt.toLowerCase() === prompt.toLowerCase(),
+  const example = walkthroughs.find(({ document, prompt }) =>
+    task.document?.kind === "sample" && task.document.id === document.id && task.prompt.toLowerCase() === prompt.toLowerCase(),
   );
-  return example && { markdown: example.answer, assumptions: [], sourceIds: sources.map(({ id }) => id) };
+  const markdown = example?.mode === task.mode ? example.answer
+    : task.mode === "general" ? example?.generalAnswer
+    : undefined;
+  return markdown && { markdown, assumptions: [], sourceIds: sources.map(({ id }) => id) };
 }
 
 export function walkthroughReview(markdown: string, mode: string, sources: Source[]): RawEvaluation | undefined {
@@ -107,7 +164,7 @@ export function walkthroughReview(markdown: string, mode: string, sources: Sourc
       const source = sources.find(({ docId, page: number }) => docId === example.document.id && number === page);
       return source ? [{ claim, excerpt, explanation, verdict: "supported" as const, sourceIds: [source.id], correction: null, calculation: calculation ?? null }] : [];
     }),
-    rubric: personas[example.mode].rubric.map((criterion, index) => ({ criterion, score: sources.length ? "2" : "0", explanation: sources.length ? example.rationale[index] : "Attach the example evidence to assess this scripted answer." })),
+    rubric: personas[example.mode].rubric.map((criterion, index) => ({ criterion, score: sources.length ? (example.rubricScores?.[index] ?? "2") : "0", explanation: sources.length ? example.rationale[index] : "Attach the example evidence to assess this scripted answer." })),
     limitations: ["Scripted walkthrough with fictional material."],
   };
 }

@@ -1,6 +1,6 @@
 import { BookOpen, ChevronDown, ListChecks } from "lucide-react";
 import type { Task } from "@/lib/contracts";
-import type { Turn } from "./chat-session";
+import type { TurnResponse } from "./chat-session";
 
 const finance = {
   stock: ["Read the company briefing", "Weigh growth, valuation and downside", "Check evidence and investment relevance"],
@@ -17,7 +17,7 @@ function planFor(task: Task) {
   if (task.mode === "design") return /\b(website|site|webpage|booking)\b/.test(question) ? design.website : design.general;
 }
 
-export function WorkflowPreview({ turn }: { turn: Turn }) {
+export function WorkflowPreview({ turn, expandSample = true }: { turn: TurnResponse; expandSample?: boolean }) {
   const plan = planFor(turn.task);
   if (!plan) return null;
   const status = turn.error ? "Answer interrupted"
@@ -27,7 +27,7 @@ export function WorkflowPreview({ turn }: { turn: Turn }) {
     : turn.state === "stale" ? "Revision needs recheck"
     : "Review incomplete";
   const hasSample = turn.task.document?.kind === "sample";
-  return <details className="workflow-preview" open={hasSample || undefined}>
+  return <details className="workflow-preview" open={hasSample && expandSample || undefined}>
     <summary><ListChecks size={15} /><strong>Workflow preview</strong><span>{status}</span><ChevronDown size={14} /></summary>
     <div className="workflow-body">
       <p>Illustrative steps for this question</p>
