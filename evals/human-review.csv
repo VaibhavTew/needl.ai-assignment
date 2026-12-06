@@ -1,0 +1,1 @@
+fixture_id,blind_response_id,reviewer_id,claim_text,expected_verdict,observed_verdict,citation_correct_0_or_1,arithmetic_correct_0_or_1,persona_relevance_0_to_2,task_completion_0_to_2,notes
