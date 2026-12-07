@@ -423,9 +423,9 @@ export function Workspace({ live }: { live: boolean }) {
           </div>)}
         </div>}
       </div>
-      <div className="sidebar-footer">
-        <button className="sidebar-status" onClick={() => setDialog("about")}><span className="status-icon"><i /></span><span><strong>{live ? "Live analysis" : "Offline demo"}</strong><small>{live ? "Configured model" : "Scripted responses"}</small></span><CircleHelp size={15} /></button>
-      </div>
+      {live && <div className="sidebar-footer">
+        <button className="sidebar-status" onClick={() => setDialog("about")}><span className="status-icon"><i /></span><span><strong>Live analysis</strong><small>Configured model</small></span><CircleHelp size={15} /></button>
+      </div>}
     </nav>
     <main className="main" inert={left || (panel && compactReview)}>
       <header className="main-header">
